@@ -1,193 +1,222 @@
-"""
-Единый интерфейс для всех моделей.
-Позволяет FastAPI вызывать model.predict(X) независимо от библиотеки.
-"""
-
-from abc import ABC, abstractmethod
+import json
+import time
+from pathlib import Path
 import joblib
 import numpy as np
 import pandas as pd
+import torch
+from fastai.tabular.all import load_learner
+from pytorch_tabnet.tab_model import TabNetRegressor
+from rtdl_revisiting_models import FTTransformer
+from sklearn.datasets import fetch_california_housing
+from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+from sklearn.model_selection import train_test_split
 
+BASE_DIR = Path(__file__).resolve().parent.parent
+MODELS_DIR = BASE_DIR / "models"
 
-# ============================================================
-# 1. Абстрактный класс (интерфейс)
-# ============================================================
-class BaseModel(ABC):
-    """Базовый класс для всех моделей."""
-
-    def __init__(self, name: str):
-        self.name = name
-        self.model = None
-
-    @abstractmethod
-    def fit(self, X, y):
-        pass
-
-    @abstractmethod
-    def predict(self, X):
-        pass
-
-    def save(self, path: str):
-        joblib.dump(self.model, path)
-
-    @classmethod
-    def load(cls, path: str, name: str = None):
-        instance = cls(name or path)
-        instance.model = joblib.load(path)
-        return instance
-
-
-# ============================================================
-# 2. Реализации для каждой библиотеки
-# ============================================================
-class SklearnModel(BaseModel):
-    """Для LinearRegression, DecisionTree, RandomForest, SVM, k-NN."""
-
-    def __init__(self, name: str, model=None):
-        super().__init__(name)
-        self.model = model
-
-    def fit(self, X, y):
-        self.model.fit(X, y)
-        return self
-
-    def predict(self, X):
-        return self.model.predict(X)
-
-
-class XGBoostModel(BaseModel):
-    """Для XGBoost."""
-
-    def __init__(self, name: str, model=None):
-        super().__init__(name)
-        self.model = model
-
-    def fit(self, X, y):
-        self.model.fit(X, y)
-        return self
-
-    def predict(self, X):
-        return self.model.predict(X)
-
-
-class CatBoostModel(BaseModel):
-    """Для CatBoost."""
-
-    def __init__(self, name: str, model=None):
-        super().__init__(name)
-        self.model = model
-
-    def fit(self, X, y):
-        self.model.fit(X, y)
-        return self
-
-    def predict(self, X):
-        return self.model.predict(X)
-
-
-class LightGBMModel(BaseModel):
-    """Для LightGBM."""
-
-    def __init__(self, name: str, model=None):
-        super().__init__(name)
-        self.model = model
-
-    def fit(self, X, y):
-        self.model.fit(X, y)
-        return self
-
-    def predict(self, X):
-        return self.model.predict(X)
-
-
-class FastAIModel(BaseModel):
-    """Для MLP на FastAI. FastAI learner.predict возвращает tuple."""
-
-    def __init__(self, name: str, model=None):
-        super().__init__(name)
-        self.model = model
-
-    def fit(self, X, y):
-        raise NotImplementedError("FastAI обучается через Learner.fit(), не через .fit(X, y)")
-
-    def predict(self, X):
-        # FastAI learner.predict возвращает (pred, tensor, probs) — берём [0]
-        if isinstance(X, pd.DataFrame):
-            preds = [self.model.predict(row)[0] for _, row in X.iterrows()]
-            return np.array(preds)
-        return np.array([self.model.predict(x)[0] for x in X])
-
-
-# ============================================================
-# 3. Фабрика: создаёт модель по имени
-# ============================================================
-MODEL_REGISTRY = {
-    "linear": SklearnModel,
-    "poly": SklearnModel,
-    "tree": SklearnModel,
-    "forest": SklearnModel,
-    "svm": SklearnModel,
-    "knn": SklearnModel,
-    "xgboost": XGBoostModel,
-    "catboost": CatBoostModel,
-    "lightgbm": LightGBMModel,
-    "mlp": FastAIModel,
+MODEL_FAMILIES = {
+    "Linear Regression": "Классический ML",
+    "Polynomial Regression": "Классический ML",
+    "Decision Tree": "Классический ML",
+    "Random Forest": "Классический ML",
+    "SVM (RBF)": "Классический ML",
+    "k-NN": "Классический ML",
+    "CatBoost": "Градиентный бустинг",
+    "XGBoost": "Градиентный бустинг",
+    "XGBoost (Tuned)": "Градиентный бустинг",
+    "LightGBM": "Градиентный бустинг",
+    "MLP (FastAI)": "Глубокое обучение",
+    "TabNet": "Глубокое обучение",
+    "FT-Transformer": "Глубокое обучение",
 }
 
 
-def create_model(name: str, model=None):
-    """Создаёт обёртку для модели по её имени."""
-    key = name.lower().replace(" ", "_")
-    if key not in MODEL_REGISTRY:
-        raise ValueError(f"Неизвестная модель: {name}. Доступны: {list(MODEL_REGISTRY.keys())}")
-    return MODEL_REGISTRY[key](name=name, model=model)
-
-
-# ============================================================
-# 4. Хранилище всех моделей (используется в FastAPI)
-# ============================================================
-class ModelStore:
-    """Загружает все .pkl из папки и предоставляет единый predict."""
-
-    def __init__(self, models_dir: str = "models"):
-        self.models_dir = models_dir
-        self.models: dict[str, BaseModel] = {}
+class ModelManager:
+    def __init__(self):
+        self.registry = {"california": {}, "medical": {}}
+        self.artifacts = {"california": {}, "medical": {}}
+        self.metrics = {"california": {}, "medical": {}}
 
     def load_all(self):
-        import os
-        if not os.path.exists(self.models_dir):
-            print(f"⚠️ Папка {self.models_dir} не найдена")
-            return self
-
-        for fname in os.listdir(self.models_dir):
-            if not fname.endswith(".pkl"):
+        """Загружает модели, скейлеры и вычисляет их тестовые метрики (MSE, MAE, R²)."""
+        for dataset in ["california", "medical"]:
+            ds_dir = MODELS_DIR / dataset
+            if not ds_dir.exists():
                 continue
-            name = fname.replace(".pkl", "")
-            path = os.path.join(self.models_dir, fname)
-            try:
-                raw = joblib.load(path)
-                wrapper = create_model(name, model=raw)
-                self.models[name] = wrapper
-                print(f"✅ Загружена: {name}")
-            except Exception as e:
-                print(f"❌ Ошибка загрузки {name}: {e}")
-        return self
 
-    def predict(self, model_name: str, X):
-        """Предсказание одной моделью."""
-        if model_name not in self.models:
-            raise KeyError(f"Модель {model_name} не загружена")
-        return self.models[model_name].predict(X)
+            with open(ds_dir / "features.json", "r", encoding="utf-8") as f:
+                self.artifacts[dataset]["features"] = json.load(f)
 
-    def predict_all(self, X) -> dict:
-        """Предсказание всеми моделями сразу."""
-        results = {}
-        for name, wrapper in self.models.items():
-            try:
-                results[name] = float(wrapper.predict(X)[0])
-            except Exception as e:
-                results[name] = f"error: {e}"
+            scaler_name = "ft_scaler.joblib" if dataset == "california" else "x_scaler.joblib"
+            self.artifacts[dataset]["x_scaler"] = joblib.load(ds_dir / scaler_name)
+
+            if (ds_dir / "y_scaler.joblib").exists():
+                self.artifacts[dataset]["y_scaler"] = joblib.load(ds_dir / "y_scaler.joblib")
+
+            self.artifacts[dataset]["poly"] = joblib.load(ds_dir / "poly_transformer.joblib")
+
+            ml_files = {
+                "Linear Regression": "linear_regression.joblib",
+                "Polynomial Regression": "polynomial_regression.joblib",
+                "Decision Tree": "decision_tree.joblib",
+                "Random Forest": "random_forest.joblib",
+                "SVM (RBF)": "svm.joblib",
+                "k-NN": "knn.joblib",
+                "CatBoost": "catboost.joblib",
+                "XGBoost": "xgboost.joblib",
+                "LightGBM": "lightgbm.joblib",
+            }
+            if (ds_dir / "xgboost_tuned.joblib").exists():
+                ml_files["XGBoost (Tuned)"] = "xgboost_tuned.joblib"
+
+            for name, filename in ml_files.items():
+                path = ds_dir / filename
+                if path.exists():
+                    self.registry[dataset][name] = joblib.load(path)
+
+            mlp_path = ds_dir / "fastai_mlp.pkl"
+            if mlp_path.exists():
+                self.registry[dataset]["MLP (FastAI)"] = load_learner(mlp_path, cpu=True)
+
+            tabnet_path = ds_dir / "tabnet_model.zip"
+            if tabnet_path.exists():
+                tabnet = TabNetRegressor()
+                tabnet.load_model(str(tabnet_path))
+                self.registry[dataset]["TabNet"] = tabnet
+
+            ft_path = ds_dir / "ft_transformer.pt"
+            if ft_path.exists():
+                ckpt = torch.load(ft_path, map_location="cpu", weights_only=False)
+                ft = FTTransformer(
+                    n_cont_features=ckpt["n_cont_features"],
+                    cat_cardinalities=ckpt["cat_cardinalities"],
+                    d_out=1,
+                    **ckpt["ft_kwargs"],
+                )
+                ft.load_state_dict(ckpt["model_state_dict"])
+                ft.eval()
+                self.registry[dataset]["FT-Transformer"] = ft
+
+            # Вычисляем реальные метрики на X_test / y_test
+            self._evaluate_on_test(dataset)
+
+    def _batch_predict(self, dataset: str, name: str, df_raw: pd.DataFrame) -> np.ndarray:
+        """Векторное предсказание для батча строк (используется и для теста, и для 1 строки)."""
+        art = self.artifacts[dataset]
+        model = self.registry[dataset][name]
+
+        if dataset == "california":
+            df_feat = df_raw[art["features"]]
+            X_scaled = art["x_scaler"].transform(df_feat).astype(np.float32)
+
+            if name == "Polynomial Regression":
+                return model.predict(art["poly"].transform(df_feat))
+            elif name == "MLP (FastAI)":
+                dl = model.dls.test_dl(df_feat)
+                preds, _ = model.get_preds(dl=dl)
+                return np.expm1(preds.numpy().reshape(-1))
+            elif name == "TabNet":
+                return model.predict(df_feat.to_numpy()).reshape(-1)
+            elif name == "FT-Transformer":
+                with torch.no_grad():
+                    return model(torch.tensor(X_scaled), None).numpy().reshape(-1)
+            else:
+                return model.predict(df_feat)
+
+        elif dataset == "medical":
+            df_enc = pd.DataFrame({
+                "age": df_raw["age"],
+                "bmi": df_raw["bmi"],
+                "children": df_raw["children"],
+                "sex_male": df_raw["sex"] == "male",
+                "smoker_yes": df_raw["smoker"] == "yes",
+                "region_northwest": df_raw["region"] == "northwest",
+                "region_southeast": df_raw["region"] == "southeast",
+                "region_southwest": df_raw["region"] == "southwest",
+            })[art["features"]]
+            X_scaled = art["x_scaler"].transform(df_enc).astype(np.float32)
+            y_scaler = art["y_scaler"]
+
+            if name == "Polynomial Regression":
+                return model.predict(art["poly"].transform(X_scaled))
+            elif name in ["XGBoost (Tuned)", "LightGBM"]:
+                return model.predict(df_enc)
+            elif name == "MLP (FastAI)":
+                dl = model.dls.test_dl(df_raw[["age", "sex", "bmi", "children", "smoker", "region"]])
+                preds, _ = model.get_preds(dl=dl)
+                return preds.numpy().reshape(-1)
+            elif name == "TabNet":
+                pred_s = model.predict(X_scaled)
+                return y_scaler.inverse_transform(pred_s).reshape(-1)
+            elif name == "FT-Transformer":
+                with torch.no_grad():
+                    pred_s = model(torch.tensor(X_scaled), None).numpy().reshape(-1, 1)
+                    return y_scaler.inverse_transform(pred_s).reshape(-1)
+            else:
+                return model.predict(X_scaled)
+
+    def _evaluate_on_test(self, dataset: str):
+        """Считает MSE, MAE и R² на отложенной тестовой выборке для каждой загруженной модели."""
+        if dataset == "california" and self.registry["california"]:
+            cal = fetch_california_housing()
+            X = pd.DataFrame(cal.data, columns=cal.feature_names)
+            y = cal.target
+            _, X_test, _, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
+
+            for name in self.registry["california"]:
+                preds = self._batch_predict("california", name, X_test)
+                self.metrics["california"][name] = {
+                    "mse": round(float(mean_squared_error(y_test, preds)), 4),
+                    "mae": round(float(mean_absolute_error(y_test, preds)), 4),
+                    "r2": round(float(r2_score(y_test, preds)), 4),
+                }
+
+        elif dataset == "medical" and self.registry["medical"]:
+            csv_path = next(
+                (p for p in [BASE_DIR / "insurance.csv", BASE_DIR / "notebooks" / "insurance.csv"] if p.exists()),
+                None,
+            )
+            if csv_path:
+                df_med = pd.read_csv(csv_path)
+                X = df_med.drop("charges", axis=1)
+                y = df_med["charges"].to_numpy()
+                _, X_test, _, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
+
+                for name in self.registry["medical"]:
+                    preds = self._batch_predict("medical", name, X_test)
+                    self.metrics["medical"][name] = {
+                        "mse": round(float(mean_squared_error(y_test, preds)), 2),
+                        "mae": round(float(mean_absolute_error(y_test, preds)), 2),
+                        "r2": round(float(r2_score(y_test, preds)), 4),
+                    }
+
+    def predict_all(self, dataset: str, input_data: dict) -> list[dict]:
+        """Возвращает прогноз для введенного объекта + посчитанные метрики ошибки модели."""
+        df_single = pd.DataFrame([input_data])
+        results = []
+
+        for name in self.registry[dataset]:
+            t0 = time.perf_counter()
+            pred = float(self._batch_predict(dataset, name, df_single))
+            elapsed_ms = (time.perf_counter() - t0) * 1000
+
+            m = self.metrics[dataset].get(name, {"mse": None, "mae": None, "r2": None})
+            decimals = 4 if dataset == "california" else 2
+
+            results.append({
+                "model": name,
+                "family": MODEL_FAMILIES.get(name, "Другое"),
+                "prediction": round(pred, decimals),
+                "test_mae": m["mae"],
+                "test_mse": m["mse"],
+                "test_r2": m["r2"],
+                "inference_ms": round(elapsed_ms, 2),
+            })
+
+        # Сортируем от лучшей модели к худшей (по R²)
+        results.sort(key=lambda x: x["test_r2"] if x["test_r2"] is not None else -999, reverse=True)
         return results
 
-    def list_models(self) -> list[str]:
-        return list(self.models.keys())
+
+manager = ModelManager()
