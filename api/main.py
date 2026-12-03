@@ -5,6 +5,11 @@ from typing import Literal
 from fastapi import FastAPI
 from pydantic import BaseModel, Field
 
+import os
+import mlflow
+from prometheus_fastapi_instrumentator import Instrumentator
+
+
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.append(str(ROOT_DIR))
@@ -23,6 +28,10 @@ app = FastAPI(
     version="1.2.0",
     lifespan=lifespan,
 )
+
+Instrumentator().instrument(app).expose(app)
+
+mlflow.set_tracking_uri(os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000"))
 
 
 class CaliforniaInput(BaseModel):
