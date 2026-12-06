@@ -210,7 +210,7 @@ class ModelManager:
 
         for name in self.registry[dataset]:
             t0 = time.perf_counter()
-            pred = float(self._batch_predict(dataset, name, df_single))
+            pred = float(np.asarray(self._batch_predict(dataset, name, df_single)).reshape(-1).item())
             elapsed_ms = (time.perf_counter() - t0) * 1000
 
             m = self.metrics[dataset].get(name, {"mse": None, "mae": None, "r2": None})
