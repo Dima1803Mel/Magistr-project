@@ -155,7 +155,7 @@ docker compose exec -e MLFLOW_TRACKING_URI=http://mlflow:5000 api python src/log
 - **FastAPI Swagger Docs:** `http://localhost:8000/docs`
 - **MLflow Tracking UI:** `http://localhost:5000`
 - **Prometheus:** `http://localhost:9090`
-- **Grafana:** `http://localhost:3000`
+- **Grafana:** `http://localhost:3000` (логин/пароль: admin/admin)
 
 ### Вариант 2. Развертывание в Kubernetes (Minikube)
 
