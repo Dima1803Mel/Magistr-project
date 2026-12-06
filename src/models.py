@@ -1,3 +1,5 @@
+import os
+import pathlib
 import json
 import time
 from pathlib import Path
@@ -75,9 +77,19 @@ class ModelManager:
                 if path.exists():
                     self.registry[dataset][name] = joblib.load(path)
 
+            # FastAI MLP (патч для загрузки моделей, сохранённых на Windows, в Linux)
             mlp_path = ds_dir / "fastai_mlp.pkl"
             if mlp_path.exists():
-                self.registry[dataset]["MLP (FastAI)"] = load_learner(mlp_path, cpu=True)
+                if os.name != "nt":
+                    temp = pathlib.WindowsPath
+                    pathlib.WindowsPath = pathlib.PosixPath
+                    try:
+                        self.registry[dataset]["MLP (FastAI)"] = load_learner(mlp_path, cpu=True)
+                    finally:
+                        pathlib.WindowsPath = temp
+                else:
+                    self.registry[dataset]["MLP (FastAI)"] = load_learner(mlp_path, cpu=True)
+
 
             tabnet_path = ds_dir / "tabnet_model.zip"
             if tabnet_path.exists():
