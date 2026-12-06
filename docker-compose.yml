@@ -24,12 +24,11 @@ services:
       MLFLOW_DEFAULT_ARTIFACT_ROOT: /mlflow/artifacts
     volumes:
       - mlflow_artifacts:/mlflow/artifacts
-    command: >
-      mlflow server
-      --backend-store-uri postgresql://mlflow:mlflow_password@postgres:5432/mlflow_db
-      --default-artifact-root /mlflow/artifacts
-      --host 0.0.0.0
-      --port 5000
+    command:
+      - bash
+      - -c
+      - "pip install --no-cache-dir psycopg2-binary && mlflow server --backend-store-uri postgresql://mlflow:mlflow_password@postgres:5432/mlflow_db --default-artifact-root /mlflow/artifacts --host 0.0.0.0 --port 5000"
+
 
   api:
     build:
