@@ -80,6 +80,8 @@ Magistr-project/
 7. ✅ Настроена контейнеризация всех компонентов с помощью **Docker** и **Docker Compose** (FastAPI, Streamlit, MLflow, PostgreSQL, Prometheus, Grafana).
 8. ✅ Настроен **CI/CD пайплайн** в **GitHub Actions** (автоматический прогон `pytest` и сборка образов при каждом `push`).
 9. ✅ Подготовлены манифесты развертывания в **Kubernetes (Minikube)** и дашборды мониторинга в **Prometheus + Grafana**.
+10. ✅ Внедрена система трекинга экспериментов и хранения артефактов на базе **MLflow + PostgreSQL** (автоматическое логирование метрик, параметров и весов всех моделей).
+
 
 ---
 
@@ -143,6 +145,9 @@ Magistr-project/
 git clone https://github.com
 cd Magistr-project
 docker compose up --build -d
+
+# Загрузка всех обученных моделей, метрик и весов в MLflow Tracking Server
+docker compose exec -e MLFLOW_TRACKING_URI=http://mlflow:5000 api python src/log_to_mlflow.py
 ```
 
 После запуска сервисы будут доступны по адресам:
